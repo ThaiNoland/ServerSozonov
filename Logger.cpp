@@ -1,10 +1,15 @@
 #include "Logger.h"
+#include "Errors.h"
 #include <iostream>
 #include <chrono>
 #include <iomanip>
+#include <sstream>
 
 Logger::Logger(const std::string& path) : logFilePath(path) {
     logFile.open(logFilePath, std::ios::app);
+    if (!logFile.is_open()) {
+        throw CritServerError("Не удалось открыть файл журнала: " + logFilePath);
+    }
 }
 
 Logger::~Logger() {
@@ -14,8 +19,6 @@ Logger::~Logger() {
 }
 
 void Logger::writeLog(const std::string& msg, bool isCritical) {
-    std::lock_guard<std::mutex> lock(logMutex);
-
     auto now = std::chrono::system_clock::now();
     auto in_time_t = std::chrono::system_clock::to_time_t(now);
     
@@ -28,6 +31,7 @@ void Logger::writeLog(const std::string& msg, bool isCritical) {
     std::cout << logLine << std::endl;
     if (logFile.is_open()) {
         logFile << logLine << std::endl;
+        logFile.flush();
     }
 }
 

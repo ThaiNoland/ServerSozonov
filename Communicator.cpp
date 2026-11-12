@@ -3,7 +3,6 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <cstring>
-#include <cstdint>
 
 Communicator::Communicator(int socketFd) : clientSocket(socketFd) {}
 
@@ -13,20 +12,39 @@ Communicator::~Communicator() {
     }
 }
 
+bool Communicator::recvAll(void* buffer, size_t size) {
+    size_t bytesReceived = 0;
+    char* dataPtr = static_cast<char*>(buffer);
+
+    while (bytesReceived < size) {
+        ssize_t rc = recv(clientSocket, dataPtr + bytesReceived, size - bytesReceived, 0);
+        if (rc <= 0) {
+            return false;
+        }
+        bytesReceived += static_cast<size_t>(rc);
+    }
+    return true;
+}
+
 bool Communicator::receiveAuthMessage(std::string& login, std::string& salt, std::string& clientHash) {
     char buffer[1024];
     memset(buffer, 0, sizeof(buffer));
     
     ssize_t bytesRead = recv(clientSocket, buffer, sizeof(buffer) - 1, 0);
+
     if (bytesRead <= 0) {
         return false;
     }
 
-    std::string authStr(buffer);
+    std::string authStr(buffer, static_cast<size_t>(bytesRead));
+    while (!authStr.empty() && (authStr.back() == '\n' || authStr.back() == '\r')) {
+        authStr.pop_back();
+    }
+
     const size_t saltLen = 16;
     const size_t hashLen = 32;
     
-    if (authStr.length() < (saltLen + hashLen)) {
+    if (authStr.length() <= (saltLen + hashLen)) {
         throw InputError("Некорректный формат строки аутентификации");
     }
 
@@ -42,27 +60,26 @@ void Communicator::sendResponse(const std::string& status) {
     send(clientSocket, status.c_str(), status.length(), 0);
 }
 
-bool Communicator::receiveVectorData(std::vector<float>& vectorData) {
-    uint32_t numVectors = 0;
-    if (recv(clientSocket, &numVectors, sizeof(numVectors), 0) <= 0) return false;
+bool Communicator::receiveVectorCount(uint32_t& numVectors) {
+    return recvAll(&numVectors, sizeof(numVectors));
+}
 
-    for (uint32_t i = 0; i < numVectors; ++i) {
-        uint32_t vectorLen = 0;
-        if (recv(clientSocket, &vectorLen, sizeof(vectorLen), 0) <= 0) return false;
-
-        std::vector<float> currentVector(vectorLen);
-        size_t totalBytes = vectorLen * sizeof(float);
-        size_t bytesReceived = 0;
-        char* dataPtr = reinterpret_cast<char*>(currentVector.data());
-
-        while (bytesReceived < totalBytes) {
-            ssize_t rc = recv(clientSocket, dataPtr + bytesReceived, totalBytes - bytesReceived, 0);
-            if (rc <= 0) return false;
-            bytesReceived += rc;
-        }
-        vectorData.insert(vectorData.end(), currentVector.begin(), currentVector.end());
+bool Communicator::receiveSingleVector(std::vector<float>& vectorData) {
+    uint32_t vectorLen = 0;
+    if (!recvAll(&vectorLen, sizeof(vectorLen))) {
+        return false;
     }
-    return true;
+
+    if (vectorLen > 10000000) {
+        throw InputError("Превышен максимально допустимый размер вектора");
+    }
+
+    vectorData.resize(vectorLen);
+    if (vectorLen == 0) {
+        return true;
+    }
+
+    return recvAll(vectorData.data(), vectorLen * sizeof(float));
 }
 
 void Communicator::sendResult(float result) {

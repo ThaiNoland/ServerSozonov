@@ -1,15 +1,18 @@
 #pragma once
 #include <string>
+#include "Logger.h"
+#include "HashProcessor.h"
 
 class Server {
 private:
     int serverSocket;
     int port;
-    std::string dbPath;
     bool isRunning;
+    Logger& logger;
+    HashProc hashProcessor;
 
 public:
-    Server(int serverPort = 43184, const std::string& authDb = "auth_base.txt");
+    Server(int serverPort, const std::string& authDb, Logger& logRef);
     ~Server();
 
     void start();

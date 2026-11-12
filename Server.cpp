@@ -1,16 +1,16 @@
 #include "Server.h"
 #include "Communicator.h"
-#include "HashProcessor.h"
 #include "Vector.h"
-#include "Logger.h"
 #include "Errors.h"
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <unistd.h>
 #include <cstring>
 
-Server::Server(int serverPort, const std::string& authDb) 
-    : serverSocket(-1), port(serverPort), dbPath(authDb), isRunning(false) {}
+Server::Server(int serverPort, const std::string& authDb, Logger& logRef) 
+    : serverSocket(-1), port(serverPort), isRunning(false), logger(logRef), hashProcessor(authDb) {
+    logger.writeLog("База пользователей успешно загружена из: " + authDb);
+}
 
 Server::~Server() {
     stop();
@@ -25,7 +25,6 @@ void Server::stop() {
 }
 
 void Server::start() {
-    Logger logger;
     serverSocket = socket(AF_INET, SOCK_STREAM, 0);
     if (serverSocket == -1) {
         throw CritServerError("Не удалось создать сокет сервера");
@@ -41,11 +40,11 @@ void Server::start() {
     serverAddr.sin_port = htons(port);
 
     if (bind(serverSocket, (struct sockaddr*)&serverAddr, sizeof(serverAddr)) == -1) {
-        throw CritServerError("Ошибка привязки bind к порту");
+        throw CritServerError("Ошибка привязки bind к порту " + std::to_string(port));
     }
 
     if (listen(serverSocket, 5) == -1) {
-        throw CritServerError("Ошибка listen");
+        throw CritServerError("Ошибка перевода сокета в режим прослушивания listen");
     }
 
     isRunning = true;
@@ -63,20 +62,17 @@ void Server::start() {
 }
 
 void Server::handleClient(int clientSocketFd) {
-    Logger logger;
     struct timeval timeout {180, 0};
     setsockopt(clientSocketFd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 
     Communicator comm(clientSocketFd);
-    HashProc hashProcessor(dbPath);
-
     std::string login, salt, clientHash;
     
     try {
         if (!comm.receiveAuthMessage(login, salt, clientHash) || 
             !hashProcessor.verifyMD5(login, salt, clientHash)) {
             
-            logger.writeLog("Провал аутентификации для пользователя: " + login, true);
+            logger.writeLog("Провал аутентификации для пользователя: " + login, false);
             comm.sendResponse("ERR");
             return;
         }
@@ -84,19 +80,31 @@ void Server::handleClient(int clientSocketFd) {
         comm.sendResponse("OK");
         logger.writeLog("Пользователь успешно авторизован: " + login);
 
-        std::vector<float> vectorData;
-        if (comm.receiveVectorData(vectorData)) {
-            Vector mathVector(vectorData);
-            float totalSum = mathVector.calculateSum();
-            logger.writeLog("Вычислена сумма элементов вектора. Результат: " + std::to_string(totalSum));
-            comm.sendResult(totalSum);
-        } else {
-            throw InputError("Ошибка при чтении данных вектора");
+        uint32_t numVectors = 0;
+        if (!comm.receiveVectorCount(numVectors)) {
+            throw InputError("Не удалось получить количество векторов от клиента " + login);
         }
+
+        for (uint32_t i = 0; i < numVectors; ++i) {
+            std::vector<float> vectorData;
+            if (!comm.receiveSingleVector(vectorData)) {
+                throw InputError("Ошибка при чтении вектора №" + std::to_string(i + 1));
+            }
+
+            Vector mathVector(vectorData);
+            float vectorSum = mathVector.calculateSum();
+            comm.sendResult(vectorSum);
+        }
+
+        logger.writeLog("Обработано векторов: " + std::to_string(numVectors) + " для пользователя " + login);
+
+    } catch (const InputError& e) {
+        logger.writeLog(e.what(), false);
+        comm.sendResponse("ERR");
     } catch (const Error& e) {
-        logger.writeLog(e.what(), true);
+        logger.writeLog(e.what(), false);
     } catch (const std::exception& e) {
-        logger.writeLog("Неизвестная ошибка сессии: " + std::string(e.what()), true);
+        logger.writeLog("Неизвестная ошибка сессии: " + std::string(e.what()), false);
     }
 }
 
