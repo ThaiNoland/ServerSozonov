@@ -4,3 +4,5 @@ my_client
 *.log
 data.bin
 client_float
+html/
+latex/
